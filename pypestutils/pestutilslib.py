@@ -2166,3 +2166,345 @@ class PestUtilsLib:
             "generated 3D stochastic fields from supplied z for %d realisations", nreal
         )
         return randfield.copy("A")
+
+    @staticmethod
+    def _per_variable(value, nnode: int, nvar: int, name: str):
+        """Return value as a Fortran-ordered float64 array, shape (nnode, nvar)."""
+        ar = np.asarray(value, np.float64)
+        if ar.ndim == 1 and ar.shape == (nvar,):
+            pass  # one value per variable
+        elif ar.ndim == 1 and ar.shape == (nnode,):
+            ar = ar[:, np.newaxis]  # the same for every variable
+        elif ar.ndim != 0 and ar.shape != (nnode, nvar):
+            raise ValueError(
+                f"expected '{name}' to be a scalar or have shape ({nvar},), "
+                f"({nnode},) or ({nnode}, {nvar}); found {ar.shape}"
+            )
+        return np.array(np.broadcast_to(ar, (nnode, nvar)), order="F")
+
+    @staticmethod
+    def _enum_per_variable(value, enum_cls, nvar: int, name: str) -> list[int]:
+        """Return a list of nvar integers from one, or a sequence of, int or str."""
+        values = [value] * nvar if np.ndim(value) == 0 else list(value)
+        if len(values) != nvar:
+            raise ValueError(f"expected '{name}' to have {nvar} values")
+        return [
+            enum_cls.get_value(val) if isinstance(val, str) else int(val)
+            for val in values
+        ]
+
+    def correlate_fields(
+        self,
+        fields: npt.ArrayLike,
+        corr: npt.ArrayLike,
+        active: int | npt.ArrayLike = 1,
+        corrzone: int | npt.ArrayLike = 1,
+        mean: float | npt.ArrayLike = 0.0,
+        var: float | npt.ArrayLike = 1.0,
+        transtype=0,
+        sqrttype: int | str = "cholesky",
+    ) -> npt.NDArray[np.float64]:
+        """Introduce cross-correlation between fields of different variables.
+
+        At each node, independent fields are multiplied by a square root of a
+        correlation matrix, then the mean, variance and transformation of each
+        variable are applied. The fields may be 2D or 3D, and must each have
+        zero mean and unit variance; for example they are generated using
+        :meth:`fieldgen2d_sva_z` or :meth:`fieldgen3d_sva_z` with ``mean=0``,
+        ``var=1`` and ``transtype=0``. :meth:`fieldgen2d_sva_mv_z` and
+        :meth:`fieldgen3d_sva_mv_z` do both steps.
+
+        Parameters
+        ----------
+        fields : array_like
+            Independent fields with shape (nnode, nreal, nvar). This is not
+            modified.
+        corr : array_like
+            Correlation matrix with shape (nvar, nvar), or one for each
+            correlation zone with shape (nzone, nvar, nvar).
+        active : int or array_like, default 1
+            Inactive grid cells are equal to zero. Their field values are
+            returned unaltered.
+        corrzone : int or array_like, default 1
+            Correlation zone of each node, from 1 to nzone.
+        mean, var : float or array_like
+            Mean and variance, as a scalar or with shape (nvar,), (nnode,) or
+            (nnode, nvar). If nnode equals nvar, a 1D array holds one value per
+            variable. Where transtype is log, the variance is that of log10
+            values, but the mean is in natural units (it is not a log10 value).
+        transtype : int, str, enum.TransType or a sequence of these, default 0
+            Variable is natural(0) or log(1).
+        sqrttype : int or str, default "cholesky"
+            Matrix square root, either 1:cholesky or 2:symmetric. Both give the
+            requested correlation at each node. If variables have different
+            averaging functions then "cholesky" preserves the spatial structure
+            of the first variable, and that of later variables is blended with
+            those before it; "symmetric" does not depend on variable order, and
+            blends all of them.
+
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            Cross-correlated fields with shape (nnode, nreal, nvar).
+        """
+        randfield = np.array(fields, np.float64, order="F")
+        if randfield.ndim != 3:
+            raise ValueError(f"expected 'fields' ndim to be 3; found {randfield.ndim}")
+        nnode, nreal, nvar = randfield.shape
+        corr = np.asarray(corr, np.float64)
+        if corr.ndim == 2:
+            corr = corr[np.newaxis]
+        if corr.ndim != 3 or corr.shape[1:] != (nvar, nvar) or corr.shape[0] == 0:
+            raise ValueError(
+                f"expected 'corr' shape to be ({nvar}, {nvar}) or "
+                f"(nzone, {nvar}, {nvar}); found {corr.shape}"
+            )
+        if not np.all(np.isfinite(corr)):
+            raise ValueError("'corr' must contain only finite values")
+        node = ManyArrays(
+            int_any={"active": active, "corrzone": corrzone}, ar_len=int(nnode)
+        )
+        if isinstance(sqrttype, str):
+            sqrttypes = {"cholesky": 1, "symmetric": 2}
+            if sqrttype not in sqrttypes:
+                raise ValueError(f"expected 'sqrttype' to be in {list(sqrttypes)}")
+            sqrttype = sqrttypes[sqrttype]
+        res = self.pestutils.correlate_fields(
+            byref(c_int(nnode)),
+            byref(c_int(nvar)),
+            byref(c_int(nreal)),
+            node.active,
+            byref(c_int(corr.shape[0])),
+            node.corrzone,
+            np.asfortranarray(np.moveaxis(corr, 0, -1)),
+            byref(c_int(sqrttype)),
+            self._per_variable(mean, nnode, nvar, "mean"),
+            self._per_variable(var, nnode, nvar, "var"),
+            np.array(
+                self._enum_per_variable(transtype, enum.TransType, nvar, "transtype"),
+                np.int32,
+            ),
+            byref(c_int(nnode)),
+            randfield,
+        )
+        if res != 0:
+            raise PestUtilsLibError(self.retrieve_error_message())
+        self.logger.info(
+            "cross-correlated fields of %d variables for %d realisations", nvar, nreal
+        )
+        return randfield
+
+    def _fieldgen_mv_z(
+        self, unit_field, nnode, structure, avetype, power, z, corr, active, **kwargs
+    ) -> npt.NDArray[np.float64]:
+        """Generate unit fields for each variable, then cross-correlate them.
+
+        ``unit_field(params, avetype, power, z)`` calls the 2D or 3D generator.
+        Variables with the same averaging function share one call.
+        """
+        z = np.asarray(z, np.float64)
+        if z.ndim == 2:
+            z = z[:, np.newaxis, :]
+        if z.ndim != 3 or z.shape[0] != nnode or 0 in z.shape:
+            raise ValueError(
+                f"expected 'z' shape to be ({nnode}, nvar) or ({nnode}, nset, nvar); "
+                f"found {z.shape}"
+            )
+        _, nreal, nvar = z.shape
+        structure = {
+            name: self._per_variable(value, nnode, nvar, name)
+            for name, value in structure.items()
+        }
+        avetype = self._enum_per_variable(avetype, enum.VarioType, nvar, "avetype")
+        power = self._per_variable(power, 1, nvar, "power")[0]
+        groups: dict[tuple, list[int]] = {}
+        for ivar in range(nvar):
+            key = (avetype[ivar], power[ivar]) + tuple(
+                ar[:, ivar].tobytes() for ar in structure.values()
+            )
+            groups.setdefault(key, []).append(ivar)
+        unit = np.empty((nnode, nreal, nvar), np.float64, order="F")
+        for ivars in groups.values():
+            params = {name: ar[:, ivars[0]] for name, ar in structure.items()}
+            zgroup = np.concatenate([z[:, :, ivar] for ivar in ivars], axis=1)
+            res = unit_field(params, avetype[ivars[0]], power[ivars[0]], zgroup)
+            for idx, ivar in enumerate(ivars):
+                unit[:, :, ivar] = res[:, idx * nreal : (idx + 1) * nreal]
+        return self.correlate_fields(unit, corr, active, **kwargs)
+
+    def fieldgen2d_sva_mv_z(
+        self,
+        ec: npt.ArrayLike,
+        nc: npt.ArrayLike,
+        area: float | npt.ArrayLike,
+        active: int | npt.ArrayLike,
+        mean: float | npt.ArrayLike,
+        var: float | npt.ArrayLike,
+        aa: float | npt.ArrayLike,
+        anis: float | npt.ArrayLike,
+        bearing: float | npt.ArrayLike,
+        transtype,
+        avetype,
+        power: float | npt.ArrayLike,
+        z: npt.ArrayLike,
+        corr: npt.ArrayLike,
+        corrzone: int | npt.ArrayLike = 1,
+        sqrttype: int | str = "cholesky",
+    ) -> npt.NDArray[np.float64]:
+        """Map 2D z values to cross-correlated fields of several variables.
+
+        This calls :meth:`fieldgen2d_sva_z` to generate independent fields, then
+        :meth:`correlate_fields`.
+
+        Parameters
+        ----------
+        ec, nc, area, active
+            As for :meth:`fieldgen2d_sva_z`.
+        mean, var, aa, anis, bearing : float or array_like
+            As for :meth:`fieldgen2d_sva_z`, but each may be a scalar or have
+            shape (nvar,), (nnode,) or (nnode, nvar).
+        transtype, avetype, power
+            As for :meth:`fieldgen2d_sva_z`, but each may be a sequence with one
+            value per variable.
+        z : array_like
+            z values with shape (nnode, nvar) for a single set, or
+            (nnode, nset, nvar) for several sets.
+        corr, corrzone, sqrttype
+            As for :meth:`correlate_fields`.
+
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            Property fields with shape (nnode, nset, nvar); inactive nodes are
+            zero.
+        """
+
+        def unit_field(par, avetype, power, z):
+            return self.fieldgen2d_sva_z(
+                ec,
+                nc,
+                area,
+                active,
+                0.0,
+                1.0,
+                par["aa"],
+                par["anis"],
+                par["bearing"],
+                0,
+                avetype,
+                power,
+                z,
+            )
+
+        return self._fieldgen_mv_z(
+            unit_field,
+            len(ec),
+            {"aa": aa, "anis": anis, "bearing": bearing},
+            avetype,
+            power,
+            z,
+            corr,
+            active,
+            corrzone=corrzone,
+            mean=mean,
+            var=var,
+            transtype=transtype,
+            sqrttype=sqrttype,
+        )
+
+    def fieldgen3d_sva_mv_z(
+        self,
+        ec: npt.ArrayLike,
+        nc: npt.ArrayLike,
+        zc: npt.ArrayLike,
+        area: float | npt.ArrayLike,
+        height: float | npt.ArrayLike,
+        active: int | npt.ArrayLike,
+        mean: float | npt.ArrayLike,
+        var: float | npt.ArrayLike,
+        ahmax: float | npt.ArrayLike,
+        ahmin: float | npt.ArrayLike,
+        avert: float | npt.ArrayLike,
+        bearing: float | npt.ArrayLike,
+        dip: float | npt.ArrayLike,
+        rake: float | npt.ArrayLike,
+        transtype,
+        avetype,
+        power: float | npt.ArrayLike,
+        z: npt.ArrayLike,
+        corr: npt.ArrayLike,
+        corrzone: int | npt.ArrayLike = 1,
+        sqrttype: int | str = "cholesky",
+    ) -> npt.NDArray[np.float64]:
+        """Map 3D z values to cross-correlated fields of several variables.
+
+        This calls :meth:`fieldgen3d_sva_z` to generate independent fields, then
+        :meth:`correlate_fields`.
+
+        Parameters
+        ----------
+        ec, nc, zc, area, height, active
+            As for :meth:`fieldgen3d_sva_z`.
+        mean, var, ahmax, ahmin, avert, bearing, dip, rake : float or array_like
+            As for :meth:`fieldgen3d_sva_z`, but each may be a scalar or have
+            shape (nvar,), (nnode,) or (nnode, nvar).
+        transtype, avetype, power
+            As for :meth:`fieldgen3d_sva_z`, but each may be a sequence with one
+            value per variable.
+        z : array_like
+            z values with shape (nnode, nvar) for a single set, or
+            (nnode, nset, nvar) for several sets.
+        corr, corrzone, sqrttype
+            As for :meth:`correlate_fields`.
+
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            Property fields with shape (nnode, nset, nvar); inactive nodes are
+            zero.
+        """
+
+        def unit_field(par, avetype, power, z):
+            return self.fieldgen3d_sva_z(
+                ec,
+                nc,
+                zc,
+                area,
+                height,
+                active,
+                0.0,
+                1.0,
+                par["ahmax"],
+                par["ahmin"],
+                par["avert"],
+                par["bearing"],
+                par["dip"],
+                par["rake"],
+                0,
+                avetype,
+                power,
+                z,
+            )
+
+        return self._fieldgen_mv_z(
+            unit_field,
+            len(ec),
+            {
+                "ahmax": ahmax,
+                "ahmin": ahmin,
+                "avert": avert,
+                "bearing": bearing,
+                "dip": dip,
+                "rake": rake,
+            },
+            avetype,
+            power,
+            z,
+            corr,
+            active,
+            corrzone=corrzone,
+            mean=mean,
+            var=var,
+            transtype=transtype,
+            sqrttype=sqrttype,
+        )

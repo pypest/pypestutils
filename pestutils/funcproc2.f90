@@ -4133,6 +4133,255 @@ end function fieldgen3d_sva_z
 
 
 
+integer (kind=c_int) function correlate_fields(                &
+                              nnode,nvar,nreal,active,       &
+                              nzone,corrzone,corrmat,        &
+                              sqrttype,                      &
+                              mean,var,transtype,            &
+                              ldrand,randfield)              &
+                 bind(C,name="correlate_fields")
+
+! -- This function introduces cross-correlation between stochastic fields of different
+! -- variables. On entry the fields are independent, with zero mean and unit variance;
+! -- for example they were generated using function fieldgen2d_sva_z() or fieldgen3d_sva_z()
+! -- with MEAN=0, VAR=1 and TRANSTYPE=0. At each node they are multiplied by a square root of
+! -- a correlation matrix. The mean, variance and transformation of each variable are
+! -- then applied. The matrix can differ between correlation zones.
+
+       use iso_c_binding, only: c_int,c_double
+       use dimvar
+       use utilities
+       implicit none
+
+       integer(kind=c_int), intent(in)     :: nnode                  ! Nodes in model grid
+       integer(kind=c_int), intent(in)     :: nvar                   ! Number of variables
+       integer(kind=c_int), intent(in)     :: nreal                  ! Number of realisations
+       integer(kind=c_int), intent(in)     :: active(nnode)          ! 0=inactive cell
+       integer(kind=c_int), intent(in)     :: nzone                  ! Number of correlation zones
+       integer(kind=c_int), intent(in)     :: corrzone(nnode)        ! Correlation zone of each node (1 to NZONE)
+       real(kind=c_double), intent(in)     :: corrmat(nvar,nvar,nzone) ! Correlation matrix of each zone
+       integer(kind=c_int), intent(in)     :: sqrttype               ! 1:Cholesky, 2:symmetric square root
+       real(kind=c_double), intent(in)     :: mean(nnode,nvar)       ! Mean value of each variable
+       real(kind=c_double), intent(in)     :: var(nnode,nvar)        ! Variance of each variable
+       integer(kind=c_int), intent(in)     :: transtype(nvar)        ! Variable is natural(0) or log(1)
+       integer(kind=c_int), intent(in)     :: ldrand                 ! Leading dimension of RANDFIELD
+       real(kind=c_double), intent(inout)  :: randfield(ldrand,nreal,nvar) ! Fields
+
+       integer                 :: jnode,ireal,ivar,jvar,kvar,izone,ierr
+       integer                 :: lwork,info
+       double precision        :: dtemp
+       double precision        :: vt(1,1)
+       character(len=25)       :: varname
+
+       double precision, parameter   :: tol=1.0d-8
+       double precision, allocatable :: rootmat(:,:,:),amat(:,:),umat(:,:)
+       double precision, allocatable :: sval(:),work(:),dval(:)
+
+! -- Initialisation
+
+       correlate_fields=0
+       function_name='correlate_fields()'
+
+! -- Check input arguments.
+
+       if(nnode.le.0)then
+         varname='NNODE'
+         go to 9000
+       end if
+       if(nvar.le.0)then
+         varname='NVAR'
+         go to 9000
+       end if
+       if(nreal.le.0)then
+         varname='NREAL'
+         go to 9000
+       end if
+       if(nzone.le.0)then
+         varname='NZONE'
+         go to 9000
+       end if
+       if(ldrand.lt.nnode)then
+         write(amessage,100) trim(function_name)
+100      format('LDRAND must equal or exceed NNODE in call to function ',a,'.')
+         go to 9890
+       end if
+       if((sqrttype.ne.1).and.(sqrttype.ne.2))then
+         write(amessage,110) trim(function_name)
+110      format('The SQRTTYPE argument of function ',a,' must be supplied as 1 or 2.')
+         go to 9890
+       end if
+       do ivar=1,nvar
+         if((transtype(ivar).ne.0).and.(transtype(ivar).ne.1))then
+           write(amessage,120) trim(function_name)
+120        format('All elements of the TRANSTYPE argument of function ',a,' must be ',  &
+           'supplied as 0 or 1.')
+           go to 9890
+         end if
+       end do
+       if(all(active.eq.0))then
+         write(amessage,130)
+130      format('All elements of the ACTIVE array are supplied as zero.')
+         go to 9890
+       end if
+       do jnode=1,nnode
+         if(active(jnode).ne.0)then
+           if((corrzone(jnode).lt.1).or.(corrzone(jnode).gt.nzone))then
+             write(amessage,140)
+140          format('At least one CORRZONE value is less than 1 or greater than NZONE ',  &
+             'for an active model node.')
+             go to 9890
+           end if
+         end if
+       end do
+       do ivar=1,nvar
+         do jnode=1,nnode
+           if(active(jnode).ne.0)then
+             if(var(jnode,ivar).lt.0.0d0)then
+               write(amessage,150)
+150            format('At least one VAR value is negative for an active model node.')
+               go to 9890
+             end if
+           end if
+         end do
+       end do
+       do izone=1,nzone
+         do ivar=1,nvar
+           if(abs(corrmat(ivar,ivar,izone)-1.0d0).gt.tol)then
+             write(amessage,160) izone
+160          format('Diagonal elements of the correlation matrix must be 1.0. This is ',  &
+             'not the case for correlation zone ',i0,'.')
+             go to 9890
+           end if
+           do jvar=1,nvar
+             if(abs(corrmat(ivar,jvar,izone)-corrmat(jvar,ivar,izone)).gt.tol)then
+               write(amessage,170) izone
+170            format('The correlation matrix is not symmetric for correlation zone ',i0,'.')
+               go to 9890
+             end if
+           end do
+         end do
+       end do
+
+! -- Allocate work arrays.
+
+       lwork=8*nvar
+       allocate(rootmat(nvar,nvar,nzone),amat(nvar,nvar),umat(nvar,nvar),  &
+                sval(nvar),work(lwork),dval(nvar),stat=ierr)
+       if(ierr.ne.0) go to 9200
+
+! -- Calculate a square root of the correlation matrix of each zone.
+! -- The singular values of a symmetric matrix are the magnitudes of its eigenvalues. Hence
+! -- U*S*transpose(U) is equal to the matrix only if none of its eigenvalues is negative.
+
+       do izone=1,nzone
+         amat=corrmat(:,:,izone)
+         call dgesvd('A','N',nvar,nvar,amat,nvar,sval,umat,nvar,vt,1,work,lwork,info)
+         if(info.ne.0)then
+           write(amessage,180) izone
+180        format('Unable to conduct singular value decomposition on the correlation ',  &
+           'matrix for correlation zone ',i0,'.')
+           go to 9890
+         end if
+         do jvar=1,nvar
+           do ivar=1,nvar
+             dtemp=0.0d0
+             do kvar=1,nvar
+               dtemp=dtemp+umat(ivar,kvar)*umat(jvar,kvar)*sval(kvar)
+             end do
+             if(abs(dtemp-corrmat(ivar,jvar,izone)).gt.tol)then
+               write(amessage,190) izone
+190            format('The correlation matrix is not positive semi-definite for ',  &
+               'correlation zone ',i0,'. The requested correlations are inconsistent ',  &
+               'with each other.')
+               go to 9890
+             end if
+           end do
+         end do
+         if(sqrttype.eq.2)then
+           do jvar=1,nvar
+             do ivar=1,nvar
+               dtemp=0.0d0
+               do kvar=1,nvar
+                 dtemp=dtemp+umat(ivar,kvar)*umat(jvar,kvar)*sqrt(sval(kvar))
+               end do
+               rootmat(ivar,jvar,izone)=dtemp
+             end do
+           end do
+         else
+
+! -- A zero pivot (a variable that is fully determined by earlier ones) gives a zero column.
+
+           rootmat(:,:,izone)=0.0d0
+           do jvar=1,nvar
+             dtemp=corrmat(jvar,jvar,izone)
+             do kvar=1,jvar-1
+               dtemp=dtemp-rootmat(jvar,kvar,izone)*rootmat(jvar,kvar,izone)
+             end do
+             if(dtemp.gt.1.0d-10)then
+               rootmat(jvar,jvar,izone)=sqrt(dtemp)
+               do ivar=jvar+1,nvar
+                 dtemp=corrmat(ivar,jvar,izone)
+                 do kvar=1,jvar-1
+                   dtemp=dtemp-rootmat(ivar,kvar,izone)*rootmat(jvar,kvar,izone)
+                 end do
+                 rootmat(ivar,jvar,izone)=dtemp/rootmat(jvar,jvar,izone)
+               end do
+             end if
+           end do
+         end if
+       end do
+
+! -- Mix the fields at each node; then apply the mean, variance and transformation.
+
+       do ireal=1,nreal
+         do jnode=1,nnode
+           if(active(jnode).ne.0)then
+             izone=corrzone(jnode)
+             do ivar=1,nvar
+               dval(ivar)=randfield(jnode,ireal,ivar)
+             end do
+             do ivar=1,nvar
+               dtemp=0.0d0
+               do jvar=1,nvar
+                 dtemp=dtemp+rootmat(ivar,jvar,izone)*dval(jvar)
+               end do
+               dtemp=dtemp*sqrt(var(jnode,ivar))
+               if(transtype(ivar).eq.0)then
+                 randfield(jnode,ireal,ivar)=mean(jnode,ivar)+dtemp
+               else
+                 if(dtemp.gt.100.0d0) dtemp=100.0d0
+                 randfield(jnode,ireal,ivar)=mean(jnode,ivar)*(10**dtemp)
+               end if
+             end do
+           end if
+         end do
+       end do
+       go to 9900
+
+9000   write(amessage,9010) trim(varname),trim(function_name)
+9010   format('The ',a,' argument of function ',a,' must be greater than zero.')
+       go to 9890
+
+9200   write(amessage,9210) trim(function_name)
+9210   format('Memory management error encountered in function ',a,'.')
+       go to 9890
+
+9890   correlate_fields=1
+
+9900   continue
+       if(allocated(rootmat)) deallocate(rootmat,stat=ierr)
+       if(allocated(amat)) deallocate(amat,stat=ierr)
+       if(allocated(umat)) deallocate(umat,stat=ierr)
+       if(allocated(sval)) deallocate(sval,stat=ierr)
+       if(allocated(work)) deallocate(work,stat=ierr)
+       if(allocated(dval)) deallocate(dval,stat=ierr)
+
+       return
+
+end function correlate_fields
+
+
+
 subroutine free_param_memory1()
        use used_by_kb2d_1
        implicit none

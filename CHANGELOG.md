@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- `correlate_fields()`: new library function that introduces cross-correlation between independent stochastic fields of several variables (for example horizontal and vertical hydraulic conductivity, and storage), using one correlation matrix or one per zone; it applies to 2D and 3D fields. `PestUtilsLib.fieldgen2d_sva_mv_z()` and `fieldgen3d_sva_mv_z()` combine it with the existing generators
 - `fieldgen2d_sva_z()` and `fieldgen3d_sva_z()`: generate stochastic fields from user-supplied standard normal deviates instead of internally drawn random numbers; new example notebook `fieldgen_with_supplied_z.ipynb`
 - Helpers `generate_2d_grid_field_from_z()` and `generate_3d_grid_field_from_z()`: map z values (array, Series or DataFrame) to a property field, for use in forward run scripts where z values are adjustable parameters
 - Example notebook `pestpp_ies_with_z_parameters.ipynb`: history matching per-cell z parameters and hyper parameter pilot points with `pestpp-ies` on the PEST++ synth2d model
