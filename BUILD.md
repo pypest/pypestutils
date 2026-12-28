@@ -46,9 +46,9 @@ There are a few methods to compile the Fortran library on Windows.
 
 ### MSYS2
 
-Set-up a development environment with these tools:
+In the UCRT64 environment, set-up these development tools:
 ```bash
-pacman -S mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc-fortran
+pacman -S mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gcc-fortran
 ```
 To build a shared library without other dependencies, use the following linker flags:
 ```bash
