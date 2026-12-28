@@ -2228,9 +2228,10 @@ class PestUtilsLib:
         corrzone : int or array_like, default 1
             Correlation zone of each node, from 1 to nzone.
         mean, var : float or array_like
-            Mean and variance (of log10 values where transtype is log), as a
-            scalar or with shape (nvar,), (nnode,) or (nnode, nvar). If nnode
-            equals nvar, a 1D array holds one value per variable.
+            Mean and variance, as a scalar or with shape (nvar,), (nnode,) or
+            (nnode, nvar). If nnode equals nvar, a 1D array holds one value per
+            variable. Where transtype is log, the variance is that of log10
+            values, but the mean is in natural units (it is not a log10 value).
         transtype : int, str, enum.TransType or a sequence of these, default 0
             Variable is natural(0) or log(1).
         sqrttype : int or str, default "cholesky"
