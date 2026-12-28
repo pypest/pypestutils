@@ -570,6 +570,29 @@ module function_interfaces
        real(kind=c_double), intent(out)  :: randfield(ldrand,nreal)
    end function fieldgen3d_sva_z
 
+   integer (kind=c_int) function correlate_fields(             &
+                              nnode,nvar,nreal,active,       &
+                              nzone,corrzone,corrmat,        &
+                              sqrttype,                      &
+                              mean,var,transtype,            &
+                              ldrand,randfield)              &
+                    bind(c,name="correlate_fields")
+       use iso_c_binding, only: c_int,c_double
+       integer(kind=c_int), intent(in)     :: nnode
+       integer(kind=c_int), intent(in)     :: nvar
+       integer(kind=c_int), intent(in)     :: nreal
+       integer(kind=c_int), intent(in)     :: active(nnode)
+       integer(kind=c_int), intent(in)     :: nzone
+       integer(kind=c_int), intent(in)     :: corrzone(nnode)
+       real(kind=c_double), intent(in)     :: corrmat(nvar,nvar,nzone)
+       integer(kind=c_int), intent(in)     :: sqrttype
+       real(kind=c_double), intent(in)     :: mean(nnode,nvar)
+       real(kind=c_double), intent(in)     :: var(nnode,nvar)
+       integer(kind=c_int), intent(in)     :: transtype(nvar)
+       integer(kind=c_int), intent(in)     :: ldrand
+       real(kind=c_double), intent(inout)  :: randfield(ldrand,nreal,nvar)
+   end function correlate_fields
+
 end interface
 
 end module function_interfaces

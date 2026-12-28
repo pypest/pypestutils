@@ -340,6 +340,8 @@ John Doherty, 2023
 
 [fieldgen2d_sva_z and fieldgen3d_sva_z](#fieldgen2d_sva_z-and-fieldgen3d_sva_z)
 
+[correlate_fields](#correlate_fields)
+
 [Driver Programs](#driver-programs)
 
 [Introduction](#introduction-1)
@@ -1897,6 +1899,73 @@ All arguments are as for *fieldgen2d_sva()* and *fieldgen3d_sva()*, with the fol
 ### Notes
 
 Values of *z* that are ascribed to inactive nodes are ignored. Each generated value is a weighted average of the deviates at all active nodes that lie within the footprint of the averaging function, so *z* must be indexed in the same way as *ec*, *nc* (and *zc*). The variance of the generated field equals *var* only if the supplied deviates are independent with zero mean and unit variance; this is not checked.
+
+## correlate_fields
+
+### Description
+
+Function *correlate_fields()* introduces cross-correlation between stochastic fields of different variables, for example the horizontal hydraulic conductivity, vertical hydraulic conductivity and specific storage of the same model cells. It operates on fields that have already been generated, one node at a time, and hence can be used with both two- and three-dimensional fields.
+
+Cross-correlated fields are generated in two steps.
+
+1.  Generate an independent field for each variable using *fieldgen2d_sva_z()* or *fieldgen3d_sva_z()*, with *mean* set to 0.0, *var* set to 1.0 and *transtype* set to 0. Different variables can have different averaging functions. Each variable must have its own, independent, *z* values.
+
+2.  Call *correlate_fields()*. At each active node the vector of field values (one for each variable) is multiplied by a square root of the correlation matrix. The mean, variance and transformation of each variable are then applied.
+
+### Function Call
+
+```fortran
+integer (kind=c_int) function correlate_fields(          &
+                              nnode,nvar,nreal,active,   &
+                              nzone,corrzone,corrmat,    &
+                              sqrttype,                  &
+                              mean,var,transtype,        &
+                              ldrand,randfield)
+
+integer(kind=c_int), intent(in)     :: nnode
+integer(kind=c_int), intent(in)     :: nvar
+integer(kind=c_int), intent(in)     :: nreal
+integer(kind=c_int), intent(in)     :: active(nnode)
+integer(kind=c_int), intent(in)     :: nzone
+integer(kind=c_int), intent(in)     :: corrzone(nnode)
+real(kind=c_double), intent(in)     :: corrmat(nvar,nvar,nzone)
+integer(kind=c_int), intent(in)     :: sqrttype
+real(kind=c_double), intent(in)     :: mean(nnode,nvar)
+real(kind=c_double), intent(in)     :: var(nnode,nvar)
+integer(kind=c_int), intent(in)     :: transtype(nvar)
+integer(kind=c_int), intent(in)     :: ldrand
+real(kind=c_double), intent(inout)  :: randfield(ldrand,nreal,nvar)
+```
+
+### Return Value
+
+*correlate_fields()* returns a value of zero unless an error condition is encountered, in which case it returns a value of 1. In the latter case, an error message can be retrieved using function *retrieve_error_message()*.
+
+### Function Arguments
+
+| **Argument** | **Role** |
+|--------------|----------|
+| nnode        | The number of nodes in the model grid. |
+| nvar         | The number of variables. |
+| nreal        | The number of realisations. |
+| active       | Nodes for which *active* is zero are inactive. |
+| nzone        | The number of correlation zones. |
+| corrzone     | The correlation zone to which each node belongs, from 1 to *nzone*. Values for inactive nodes are ignored. |
+| corrmat      | The correlation matrix for each zone. Each matrix must be symmetric and positive semi-definite, with diagonal elements of 1.0. |
+| sqrttype     | The matrix square root: 1 for the (lower triangular) Cholesky factor; 2 for the symmetric square root. |
+| mean         | The mean value of each variable at each node. |
+| var          | The variance of each variable at each node. If *transtype* is 1 this pertains to the log (to base 10) of the variable. |
+| transtype    | For each variable, 0 for the natural domain and 1 for the log domain, as for *fieldgen2d_sva()*. |
+| ldrand       | The leading dimension of *randfield*. This must equal or exceed *nnode*. |
+| randfield    | On entry, independent fields with a mean of zero and a variance of 1.0. On exit, the cross-correlated fields. Values at inactive nodes are left unaltered. |
+
+### Notes
+
+The correlation between two variables at any node is equal to that supplied in *corrmat* (between logs for log-transformed variables), even if the variables have different averaging functions. The correlation between different variables at different nodes follows from the averaging functions.
+
+If all variables have the same averaging function, their spatial correlation structures are unaffected by *correlate_fields()*. Otherwise the outcome depends on *sqrttype*. If *sqrttype* is 1, the spatial structure of the first variable is preserved exactly, while the structure of each later variable is a blend of its own and those of the variables before it. If *sqrttype* is 2 the outcome does not depend on the order of the variables, but the structure of each variable is a blend of all those with which it is correlated. The weight given to structure *w* in variable *v* is the square of element (*v*,*w*) of the matrix square root.
+
+*correlate_fields()* does not check that the supplied fields are independent, or that they have a mean of zero and a variance of 1.0.
 
 # Driver Programs
 

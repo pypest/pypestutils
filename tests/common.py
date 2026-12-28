@@ -34,6 +34,7 @@ pestutils_function_names = {
     "fieldgen3d_sva": 21,
     "fieldgen2d_sva_z": 18,
     "fieldgen3d_sva_z": 23,
+    "correlate_fields": 13,
 }
 
 data_dir = Path(__file__).parent / "data"

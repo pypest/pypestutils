@@ -598,3 +598,25 @@ def prototype(lib) -> None:
         ndpointer(c_double, ndim=2, flags=("F", "W")),  # randfield(ldrand,nreal), out
     )
     lib.fieldgen3d_sva_z.restype = c_int
+
+    # correlate_fields(
+    #   nnode,nvar,nreal,active,nzone,corrzone,corrmat,sqrttype,
+    #   mean,var,transtype,ldrand,randfield)
+    lib.correlate_fields.argtypes = (
+        POINTER(c_int),  # nnode, in
+        POINTER(c_int),  # nvar, in
+        POINTER(c_int),  # nreal, in
+        ndpointer(c_int, ndim=1, flags="F"),  # active(nnode), in
+        POINTER(c_int),  # nzone, in
+        ndpointer(c_int, ndim=1, flags="F"),  # corrzone(nnode), in
+        ndpointer(c_double, ndim=3, flags="F"),  # corrmat(nvar,nvar,nzone), in
+        POINTER(c_int),  # sqrttype, in
+        ndpointer(c_double, ndim=2, flags="F"),  # mean(nnode,nvar), in
+        ndpointer(c_double, ndim=2, flags="F"),  # var(nnode,nvar), in
+        ndpointer(c_int, ndim=1, flags="F"),  # transtype(nvar), in
+        POINTER(c_int),  # ldrand, in
+        ndpointer(
+            c_double, ndim=3, flags=("F", "W")
+        ),  # randfield(ldrand,nreal,nvar), inout
+    )
+    lib.correlate_fields.restype = c_int
